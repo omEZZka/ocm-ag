@@ -1,0 +1,115 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  VERSION_NAME: "1.0.0"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # setup-android@v3 is broken: it runs `sdkmanager tools` and Google removed
+      # the legacy 'tools' package from the SDK repository.
+      - name: Android SDK (licenses + components)
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n1)"
+          echo "sdkmanager: $SDKM"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools" > /dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: UI checks (bridge coverage + JS syntax)
+        run: |
+          python3 tests/check-bridge.py
+          for f in app/src/main/assets/ui/js/*.js; do node --check "$f"; done
+          node --check tests/mock.js
+
+      - name: Runtime (proot + Linux rootfs + opencode 1.x)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/build-runtime.sh
+
+      - name: UI assets (libraries and file icons)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch-ui-deps.sh
+
+      - name: Antigravity CLI release manifest
+        run: |
+          curl -fsSL --retry 3 \
+            "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json" \
+            | tee agy-manifest.json
+          python3 -c 'import json;d=json.load(open("agy-manifest.json"));print("agy",d["version"])'
+
+      # ocm-ag is signed with one fixed key for its whole life. A build without it fails here
+      # instead of silently producing an APK that cannot install over the previous one.
+      - name: Signing key (required)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::ocm-ag needs its single signing key. Add repository secrets KEYSTORE_BASE64 and KEYSTORE_PASSWORD (docs/SIGNING.md)."
+            exit 1
+          fi
+          mkdir -p keystore
+          echo "$KEYSTORE_BASE64" | base64 -d > keystore/ocmag-release.jks
+          echo "APK signature:"
+          keytool -list -v -keystore keystore/ocmag-release.jks -storepass "$KEYSTORE_PASSWORD" | grep -E "SHA1:|Alias name:"
+
+      - name: Build APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+        run: |
+          CODE=$((1000 + GITHUB_RUN_NUMBER))
+          gradle :app:assembleRelease --no-daemon -PappVersionName="$VERSION_NAME" -PappVersionCode="$CODE"
+          cp app/build/outputs/apk/release/app-release.apk "ocm-ag-${VERSION_NAME}-${CODE}.apk"
+          {
+            echo "ocm-ag ${VERSION_NAME}"
+            echo
+            echo "Antigravity CLI: $(python3 -c 'import json;print(json.load(open("agy-manifest.json"))["version"])')"
+            echo "Core: opencode $(grep opencode_core runtime-info.txt | cut -d= -f2) + Linux rootfs proot"
+            echo
+            echo "Отдельное приложение: свой пакет app.ocmag, своя подпись, свой репозиторий."
+            echo "Модели и квота — из Antigravity после входа в аккаунт Google."
+            echo "Ответ показывается целиком, без стриминга."
+            echo
+            echo "Вход: при первом запуске откроется страница Google; скопируйте код и вернитесь в приложение."
+          } > notes.md
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: ocm-ag ${{ env.VERSION_NAME }} (build ${{ github.run_number }})
+          body_path: notes.md
+          files: ocm-ag-*.apk
+          make_latest: true
