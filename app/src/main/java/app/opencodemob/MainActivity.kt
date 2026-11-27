@@ -1073,6 +1073,54 @@ class MainActivity : ComponentActivity() {
             try { loginProc?.destroy() } catch (_: Exception) {}
         }
 
+        // --- Antigravity (Google) ---
+
+        @JavascriptInterface fun agState(): String = JSONObject().apply {
+            put("loggedIn", Antigravity.loggedIn(this@MainActivity))
+            put("pending", Antigravity.loginPending())
+            put("status", Antigravity.status(this@MainActivity))
+            put("installed", Antigravity.installed(this@MainActivity))
+            put("url", Prefs.get(this@MainActivity, "agLoginUrl"))
+            put("models", org.json.JSONArray().also { arr ->
+                Antigravity.models(this@MainActivity).forEach {
+                    arr.put(JSONObject().put("id", it.id).put("name", it.name))
+                }
+            })
+        }.toString()
+
+        /** Starts Google sign-in in the background; the settings sheet polls [agState]. */
+        @JavascriptInterface fun agLogin() {
+            val uid = Prefs.get(this@MainActivity, "uid")
+            if (uid.isEmpty()) return
+            Prefs.put(this@MainActivity, "agLoginAt", "0")
+            thread(isDaemon = true) {
+                try {
+                    val url = Antigravity.startLogin(this@MainActivity, uid)
+                    runOnUiThread {
+                        try {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (_: Exception) {}
+                    }
+                } catch (e: Exception) {
+                    Prefs.put(this@MainActivity, "agStatus", e.message ?: "Не удалось начать вход")
+                }
+            }
+        }
+
+        /** Accepts the authorization code Google shows after sign-in. */
+        @JavascriptInterface fun agSubmit(code: String): String = JSONObject().apply {
+            val ok = Antigravity.submitLoginCode(this@MainActivity, code)
+            put("ok", ok)
+            if (!ok) put(
+                "error",
+                if (Antigravity.loginPending()) "Пустой код"
+                else "Сессия входа истекла — начните вход заново"
+            )
+        }.toString()
+
         /** Выход из аккаунта opencode: `opencode console logout <email>`. */
         @JavascriptInterface fun authLogout(email: String) { runOnUiThread { doAuthLogout(email) } }
 

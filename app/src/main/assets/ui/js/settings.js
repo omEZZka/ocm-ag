@@ -127,7 +127,14 @@ O.openSettings=()=>{
   const accSub=()=>{const sp=accRow.querySelector('.settings-row-text span');if(!sp)return;
     sp.textContent=S.account&&S.account.email?(O.tr('Logged in: ','Вход выполнен: ')+S.account.email):(S.account&&S.account.checked?O.tr('Not logged in (shared quota)','Не выполнен — квота общая'):'проверяем...')};
   accSub();O.checkAccount().then(accSub);
-  profCard.append(profRow,accRow);
+  const agRow=O.listRow('cloud','Antigravity (Google)','проверяем...',O.icon('chevR'),()=>O.openAntigravity());
+  const agSub=()=>{const sp=agRow.querySelector('.settings-row-text span');if(!sp)return;
+    let st={};try{st=JSON.parse(OC.agState())}catch{}
+    sp.textContent=st.loggedIn
+      ?('Вход выполнен · моделей: '+((st.models||[]).length))
+      :(st.pending?'Ожидаем код из браузера':'Вход не выполнен — квота Antigravity недоступна')};
+  agSub();
+  profCard.append(profRow,accRow,agRow);
   panes.main.append(profCard);
 
   // 1b. Voice & Calls — high-traffic controls live near the top, not buried after appearance.
@@ -911,6 +918,61 @@ O.openAccount=()=>{
     try{OC.authLogin()}catch(e){fin=true;busy=false;box.textContent='';box.append(h('div',{class:'errbox'},e.message||'Не удалось запустить вход'))}
   };
   drawIdle()};
+// ---- Antigravity: вход в Google и список моделей ----
+O.openAntigravity=()=>{
+  const body=h('div');let poll=null,lastSig=null;
+  const s=sub('Antigravity',body,{full:true,onClose:()=>{if(poll)clearInterval(poll)}});
+  const read=()=>{try{return JSON.parse(OC.agState())}catch{return {}}};
+  const draw=()=>{
+    const st=read();
+    const sig=[st.loggedIn,st.pending,st.status].join('|');
+    if(sig===lastSig)return;
+    lastSig=sig;
+    body.textContent='';
+    body.append(h('div',{class:'card',style:{display:'flex',alignItems:'center',gap:'10px'}},
+      O.icon(st.loggedIn?'check':'user'),
+      h('div',{class:'grow'},
+        h('b',null,st.loggedIn?'Вход в Google выполнен':(st.pending?'Ожидаем код из браузера':'Вход не выполнен')),
+        h('div',{class:'mut s'},st.status||''))));
+
+    if(st.loggedIn){
+      const models=(st.models||[]);
+      body.append(h('div',{class:'note'},'Запросы идут через официальный Antigravity CLI под квотой вашего аккаунта. Ответ приходит целиком, без стриминга.'));
+      body.append(h('div',{class:'note'},models.length?('Модели: '+models.map(m=>m.name).join(', ')):'Список моделей обновится после перезапуска сервера.'));
+      body.append(h('button',{class:'btn pri wide',style:{marginTop:'10px'},onclick:()=>{s.close();OC.restartServer();O.toast('Перезапуск сервера...')}},O.icon('refresh'),'Перезапустить сервер и применить'));
+      body.append(h('button',{class:'btn wide',style:{marginTop:'8px'},onclick:()=>{lastSig=null;draw()}},O.icon('refresh'),'Обновить'));
+      return;
+    }
+
+    if(!st.pending){
+      body.append(h('div',{class:'note'},'Скачается Antigravity CLI (~94 МБ) и откроется страница входа Google.'));
+      body.append(h('button',{class:'btn pri wide',style:{marginTop:'8px'},onclick:()=>{
+        lastSig=null;body.textContent='';
+        body.append(h('div',{class:'note',style:{display:'flex',gap:'8px',alignItems:'center'}},h('span',{class:'spin'}),h('span',null,'Начинаем вход, это может занять пару минут...')));
+        try{OC.agLogin()}catch(e){O.toast(e.message||'Не удалось начать вход')}
+      }},O.icon('user'),'Войти через Google'));
+      return;
+    }
+
+    body.append(h('div',{class:'note'},'Войдите на странице Google, скопируйте показанный код, вставьте его ниже и нажмите «Подтвердить».'));
+    body.append(h('button',{class:'btn wide',onclick:()=>{try{O.openUrl(st.url)}catch{}}},O.icon('ext'),'Открыть страницу входа ещё раз'));
+    const inp=h('input',{class:'mono',placeholder:'Вставьте код из браузера',style:{marginTop:'10px'}});
+    const err=h('div',{class:'errbox hide'});
+    const submit=()=>{
+      const v=(inp.value||'').trim();
+      if(!v){err.textContent='Сначала вставьте код';err.classList.remove('hide');return}
+      let r={};try{r=JSON.parse(OC.agSubmit(v))}catch(e){r={ok:false,error:e.message}}
+      if(r.ok){err.classList.add('hide');inp.value='';O.toast('Код отправлен, проверяем...');lastSig=null;setTimeout(draw,1500)}
+      else{err.textContent=r.error||'Код не принят';err.classList.remove('hide')}
+    };
+    inp.addEventListener('keydown',e=>{if(e.key==='Enter')submit()});
+    body.append(h('div',{class:'field'},h('label',null,'Код авторизации'),inp),err,
+      h('button',{class:'btn pri wide',style:{marginTop:'8px'},onclick:submit},O.icon('check'),'Подтвердить код'));
+  };
+  draw();
+  poll=setInterval(draw,2000);
+};
+
 // ---- Community Jailbreaks & Custom Plugins System ----
 const getAuthorToken=()=>{
   let tok=O.store.get('author_token');
